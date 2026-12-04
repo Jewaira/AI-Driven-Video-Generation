@@ -1,10 +1,13 @@
 import sqlite3
 from typing import Dict, List, Optional
 from ..utils.config import DATABASE_PATH
+from .models import DatabaseManager
 
 class CharacterManager:
     def __init__(self, db_path: str = DATABASE_PATH):
         self.db_path = db_path
+        # Create the table and default characters on first run
+        DatabaseManager(db_path)
     
     def get_character(self, character_id: int) -> Optional[Dict]:
         """Fetch character from database by ID"""
