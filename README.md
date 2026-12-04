@@ -1,175 +1,95 @@
-## Content Factory — Architecture and Technical Overview
+# AI Educational Video Generator
 
-### Overview
-Content Factory is an AI-driven pipeline that generates short educational videos from a single topic prompt. It orchestrates curriculum planning, dialogue generation, text-to-speech, image creation, video assembly, and multi-stage QA using a LangGraph state machine.
+[![CI](https://github.com/Jewaira/AI-Driven-Video-Generation/actions/workflows/ci.yml/badge.svg)](https://github.com/Jewaira/AI-Driven-Video-Generation/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-purple)
 
-- **CLI entrypoint**: `main.py`
-- **API server**: `api.py` (FastAPI, endpoint: POST `/generate`)
-- **Core orchestrator**: `src/agents/video_agent.py` (LangGraph `StateGraph`)
-- **Tools**: `src/tools/*` (curriculum, dialogue, TTS, image, video)
-- **QA utilities**: `src/utils/qa_checker.py`
-- **Characters DB**: SQLite at `data/characters.db` managed via `src/database/*`
+**Type one topic, get back a narrated, illustrated explainer video with two characters, built by a LangGraph agent with quality checks at every stage.**
+
+<!-- DEMO: record one run (topic in, video out) and save a 10-15 second GIF as docs/demo.gif -->
+![Demo](docs/demo.gif)
+
+▶️ **Full sample video:** <!-- paste a YouTube or Google Drive link here -->
 
 ---
 
-### High-level Architecture
+## How it works
+
 ```mermaid
-graph TD
-    U["User Topic"] --> A["Curriculum Generator"]
-    A --> B["Dialogue Generator"]
-    B --> B1["Dialogue QA"]
-    B1 --> C["TTS Generator"]
-    C --> C1["Audio QA"]
-    B --> D["Image Generator"]
-    C1 --> E["Video Assembler"]
-    D --> E
-    E --> F["Final QA"]
-    F --> O["Final MP4"]
+flowchart LR
+    T([Topic]) --> C[Curriculum<br/>GPT plans 3-5 subtopics]
+    C --> D[Dialogue<br/>Alex & Sarah script]
+    D --> DQ{Dialogue QA<br/>voice & style consistency}
+    DQ --> S[Text-to-speech<br/>one voice per character]
+    S --> AQ{Audio QA<br/>duration within 0.5 s}
+    AQ --> I[Images<br/>one scene per subtopic]
+    I --> V[Video assembly<br/>MoviePy, captions, fades]
+    V --> FQ{Final QA<br/>length, resolution, size}
+    FQ --> O([MP4])
+    DB[(SQLite<br/>characters)] -.-> D
 ```
 
-Execution modes:
-- **CLI**: `python main.py` prompts for a topic and runs the full graph.
-- **API**: `POST /generate` with `{ "topic": "..." }` returns `{ "video_path": "..." }`.
+Each box is a node in a LangGraph `StateGraph` (`src/agents/video_agent.py`). The state carries the curriculum, dialogue, audio files, images and QA results from one step to the next. Characters, their looks and their voices live in SQLite, so the same character always sounds and looks the same.
 
----
+## What it produces
 
-### Agent Orchestration (LangGraph)
-- File: `src/agents/video_agent.py`
-- Framework: `langgraph.graph.StateGraph`
-- Nodes (linear with QA checkpoints):
-  - `curriculum` → `dialogue` → `dialogue_qa` → `tts` → `audio_qa` → `image` → `video` → `final_qa`
-- Edges: `START -> curriculum -> ... -> final_qa -> END`
+| | |
+| --- | --- |
+| Input | One topic, e.g. "How vaccines work" |
+| Structure | 3-5 subtopics, each with an intro, explanation and summary |
+| Characters | Alex (formal educator) and Sarah (enthusiastic storyteller), each with a fixed voice |
+| Output | MP4, H.264/AAC, 24 fps, at least 1280x720 |
+| Target length | About 5 minutes (QA accepts 4-6) |
+| Quality checks | Character voice and style consistency, audio timing (±0.5 s), final length, resolution and file size |
+| Interfaces | CLI (`main.py`) and REST API (`POST /generate`) |
 
-State schema (`VideoState`):
-```python
-{
-  "topic": str,
-  "curriculum": list[dict],
-  "dialogues": list[dict],
-  "audio_files": list[str],
-  "image_files": list[str],
-  "final_video": str,
-  "characters": list[dict],
-  "qa_results": dict,
-}
+<!-- After a real run, add: total generation time, API cost per video, and the QA pass rate over 10 topics. Numbers make this README stand out. -->
+
+## Run it in 3 commands
+
+```bash
+git clone https://github.com/Jewaira/AI-Driven-Video-Generation.git && cd AI-Driven-Video-Generation
+pip install -r requirements.txt
+cp .env.sample .env   # add your OpenAI key, then: python main.py
 ```
 
----
+Or start the API with `uvicorn api:app --reload` and call:
 
-### Models and Providers
-- **LLM (curriculum/dialogue)**: OpenAI via LangChain `ChatOpenAI(model="gpt-4", temperature=0.7/0.8)`
-  - Files: `src/tools/curriculum_generator.py`, `src/tools/dialogue_generator.py`
-- **TTS**: OpenAI `audio.speech.create(model="tts-1", voice={alloy|nova})`
-  - File: `src/tools/tts_generator.py`
-  - Character → Voice mapping: Alex→alloy, Sarah→nova
-- **Image Generation**: OpenAI Images `images.generate(model="dall-e-3", size="1792x1024", response_format="b64_json")`
-  - File: `src/tools/image_generator.py`
-- **Video Processing**: MoviePy for clips, audio sync, compositing, export
-  - File: `src/tools/video_assembler.py`
+```bash
+curl -X POST localhost:8000/generate -H "Content-Type: application/json" -d '{"topic": "How vaccines work"}'
+```
 
----
+Requires Python 3.10+ and an OpenAI API key (used for the script, voices and images).
 
-### Tools (Pipeline Steps)
-- **CurriculumGenerator** (`src/tools/curriculum_generator.py`)
-  - Purpose: Break a topic into 3–5 subtopics with intro/body/summary/duration
-  - Tech: LangChain `BaseTool`, `ChatOpenAI(gpt-4)`; JSON-structured output with fallbacks
+## Tests
 
-- **DialogueGenerator** (`src/tools/dialogue_generator.py`)
-  - Purpose: Generate conversational dialogue among characters per subtopic
-  - Tech: LangChain `BaseTool`, `ChatOpenAI(gpt-4)`; validates required fields and character names; has fallback
+```bash
+pip install pytest
+pytest -q
+```
 
-- **TTSGenerator** (`src/tools/tts_generator.py`)
-  - Purpose: Convert dialogue lines to speech
-  - Tech: OpenAI Python SDK (`model="tts-1"`); outputs `.mp3` to `data/audio/`; simple voice mapping; batch helper and file validation
+The tests cover the QA checks, the character database and the graph's structure. They don't call OpenAI, so they run in CI without a key.
 
-- **ImageGenerator** (`src/tools/image_generator.py`)
-  - Purpose: Generate scene images (and optional avatars/backgrounds)
-  - Tech: OpenAI Images (`model="dall-e-3"`), saves PNG to `data/images/` via base64 decode; placeholder fallback
+## Project layout
 
-- **VideoAssembler** (`src/tools/video_assembler.py`)
-  - Purpose: Compose final video from images + audio + captions; add fades and captions
-  - Tech: MoviePy v2 API (`ImageClip.with_duration`, `with_audio`, `with_effects`); export H.264/AAC MP4 at 24 fps to `data/videos/`; fallback short clip on failure
+```
+main.py                    CLI entry point
+api.py                     FastAPI app (POST /generate)
+src/agents/video_agent.py  LangGraph workflow: nodes and edges
+src/tools/                 curriculum, dialogue, TTS, image and video tools
+src/utils/qa_checker.py    audio, character and video quality checks
+src/database/              SQLite character store
+tests/                     unit tests
+docs/ARCHITECTURE.md       full technical write-up
+```
 
----
+## Tech stack
 
-### Quality Assurance (`src/utils/qa_checker.py`)
-- **Audio Sync**: Compares actual vs expected durations with ±0.5s tolerance (MoviePy `AudioFileClip`)
-- **Character Consistency**: Checks consistent `tts_voice` and `voice_style` per character across dialogues
-- **Video Quality**:
-  - Duration within 240–360s (target ~300s)
-  - Resolution ≥ 1280×720
-  - File size < 500 MB
-- **Full QA Summary**: Aggregates results and computes `overall_valid`
+LangGraph · LangChain · OpenAI (GPT, TTS, image generation) · MoviePy · FastAPI · SQLite · pytest · GitHub Actions
 
----
+## Roadmap
 
-### Data and Persistence
-- **SQLite DB**: `data/characters.db`
-  - Tables:
-    - `characters(id INTEGER PRIMARY KEY, name TEXT, gender TEXT, visual_description TEXT, voice_style TEXT, tts_voice TEXT)`
-  - Default rows (if initialized via `DatabaseManager` in `src/database/models.py`):
-    - Alex (male, formal/clear, `tts_voice=alloy`)
-    - Sarah (female, conversational/enthusiastic, `tts_voice=nova`)
-- **Access Layer**: `src/database/character_manager.py` (read/write helpers used by the agent)
-- **Artifacts**:
-  - Audio: `data/audio/*.mp3`
-  - Images: `data/images/*.png`
-  - Video: `data/videos/*.mp4`
-
----
-
-### Configuration
-- File: `src/utils/config.py`
-- Environment: `.env` via `python-dotenv` (also loaded in `main.py` and `api.py`)
-- Variables and paths:
-  - `OPENAI_API_KEY` (required for LLM, TTS, Images)
-  - `DATABASE_PATH = data/characters.db`
-  - `AUDIO_OUTPUT_DIR = data/audio/`
-  - `IMAGE_OUTPUT_DIR = data/images/`
-  - `VIDEO_OUTPUT_DIR = data/videos/`
-
----
-
-### API Surface
-- FastAPI app: `api.py`
-  - `POST /generate` → body: `{ "topic": str }` → returns `{ "video_path": str }`
-  - On request: builds agent (`create_video_agent()`), runs graph with `{ "topic": topic }`, returns `final_video` path
-
-- CLI app: `main.py`
-  - Prompts for topic; prints progress; runs graph; prints output path and QA summary
-
----
-
-### Dependencies (key)
-- Orchestration: `langgraph`, `langchain`, `langchain-openai`
-- Models/SDKs: `openai` (LLM, TTS, Images)
-- Media: `moviepy`, `Pillow`, `imageio`, `imageio-ffmpeg`
-- Web/API: `fastapi`, `uvicorn`, `pydantic`
-- Utilities: `python-dotenv`, `numpy`, `tqdm`, `requests`
-
-See `requirements.txt` for exact versions.
-
----
-
-### Error Handling and Fallbacks
-- Curriculum/Dialogue: JSON parse errors fall back to simple structured content
-- TTS/Image: On failure, logs and returns placeholder paths (images use generated placeholder)
-- Video Assembly: On failure, creates short fallback video with message
-- QA: Logs issues but does not halt generation; final summary indicates pass/fail per check
-
----
-
-### Notable Implementation Details
-- Uses MoviePy v2 APIs (`with_duration`, `with_audio`, effect classes `FadeIn`/`FadeOut`)
-- Captions rendered via `TextClip(method='label', font='Arial-Bold')`
-- Image generation requests `1792x1024` for scenes and `1024x1024` for avatars/background helpers
-- Character voice mapping currently hard-coded; extend via DB `tts_voice`
-
----
-
-### Potential Improvements
-- Streamed or parallelized TTS and image generation per scene for speed
-- More robust caption timing from dialogue durations
-- Configurable models (e.g., `gpt-4o`, image sizes), voices, styles via `.env`
-- Persist and reuse assets; idempotent reruns by topic hash
-- Expand QA: speech rate/energy checks, lip-sync alignment, content safety 
+- [ ] Retry a step automatically when its QA check fails (conditional edges), instead of only logging it
+- [ ] Generate images in parallel with audio to cut total time
+- [ ] Run `/generate` as a background job with a status endpoint
+- [ ] Choose models and voices through `.env`
